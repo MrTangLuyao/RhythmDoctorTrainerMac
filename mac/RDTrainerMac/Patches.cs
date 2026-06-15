@@ -29,6 +29,14 @@ namespace RDTrainerMac
         public static bool keyOverlay = false;        // on-screen pressed-keys window
         // hotkeys F4 (win level) / F5 (quick restart) are always on, no toggle
 
+        // ---- master switch / UI (v2.40-mf2) ----
+        // 修改器总开关，默认开启。关闭时 Update()/ApplyState() 跳过全部功能，并一次性把曾持续
+        // 接管的开关（DebugSettings.Auto / 变速 / 武士模式 …）还原，把控制权交还游戏/编辑器——
+        // 否则我们每帧改写，会导致编辑器自带的 Autoplay 等开关点不动。不持久化，每次启动默认开。
+        public static bool masterEnabled = true;
+        // 左上角提示窗口是否显示。有人反馈一直挂在左上角碍眼，给个开关；用 PlayerPrefs 记忆，重启保持。
+        public static bool showHintWindow = true;
+
         // ---- advanced (calibration, edited then applied) ----
         public static float calV, calI, calIP2, calLat;
     }
@@ -39,7 +47,7 @@ namespace RDTrainerMac
     {
         private static void Postfix(LevelBase __instance, ref bool __result)
         {
-            if (!Cheats.forceFlawless || __result) return;
+            if (!Cheats.masterEnabled || !Cheats.forceFlawless || __result) return;
             try
             {
                 if (__instance.totalOffset == 0f && __instance.numMistakes == 0f)
@@ -55,7 +63,7 @@ namespace RDTrainerMac
     {
         private static void Postfix(ref bool __result)
         {
-            if (Cheats.devMode) __result = true;
+            if (Cheats.masterEnabled && Cheats.devMode) __result = true;
         }
     }
 
@@ -65,7 +73,7 @@ namespace RDTrainerMac
     {
         private static void Postfix(ref float __result)
         {
-            if (Cheats.widenJudge)
+            if (Cheats.masterEnabled && Cheats.widenJudge)
                 __result *= Mathf.Max(1f, Cheats.judgeMult);
         }
     }

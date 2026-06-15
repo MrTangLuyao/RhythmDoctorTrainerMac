@@ -17,7 +17,7 @@ namespace RDTrainerMac
     {
         public const string Guid = "com.cohen.rdtrainer";
         public const string Name = "RD Trainer (节奏医生修改器)";
-        public const string Version = "2.40-mf";
+        public const string Version = "2.40-mf2";
 
         // 防倒卖水印：此串同时用于「显示」与「启动完整性校验」。改动或删除它会导致 SHA256 校验失败、
         // 整个修改器拒绝工作（不挂补丁、不应用任何功能）。谁删水印谁失效。
@@ -38,6 +38,10 @@ namespace RDTrainerMac
         private string _lvFilter = "";
         private Font _cjk;
         private bool _lastSpeedOverride;
+        private bool _lastMasterEnabled = true;   // tracks the master-switch ON→OFF edge
+
+        // PlayerPrefs key remembering whether the top-left hint window is shown (1) or hidden (0).
+        private const string HintPrefKey = "RDTrainerMac.showHintWindow";
 
         // local UI state
         private bool _wipeConfirm;
@@ -79,6 +83,10 @@ namespace RDTrainerMac
                 return; // do NOT patch or enable anything
             }
 
+            // Restore the remembered "show hint window" choice. The master switch is intentionally
+            // NOT persisted — it always starts ON so the trainer is live on every launch.
+            LoadPrefs();
+
             // Patch each [HarmonyPatch] class independently so a single failure (e.g. an
             // unpatchable method on a given runtime) can't take down the rest of the trainer.
             var harmony = new Harmony(Guid);
@@ -115,13 +123,18 @@ namespace RDTrainerMac
                 }
                 if (_menuOpen) { Cursor.visible = true; Cursor.lockState = CursorLockMode.None; }
 
-                if (Input.GetKeyDown(KeyCode.F4))
-                    Run("WinLevel(F4)", () => { var g = scnGame.instance; if (g != null) g.WinLevel(); });
-                if (Input.GetKeyDown(KeyCode.F5))
-                    Run("Restart(F5)", () => { var g = scnGame.instance; if (g != null) g.Restart(false); });
+                // Master switch off → only the F3 menu (above) stays live; every feature, hotkey
+                // and overlay is skipped. ApplyState still runs to perform the one-time restore.
+                if (Cheats.masterEnabled)
+                {
+                    if (Input.GetKeyDown(KeyCode.F4))
+                        Run("WinLevel(F4)", () => { var g = scnGame.instance; if (g != null) g.WinLevel(); });
+                    if (Input.GetKeyDown(KeyCode.F5))
+                        Run("Restart(F5)", () => { var g = scnGame.instance; if (g != null) g.Restart(false); });
 
-                if (Cheats.autoRestartOnMiss) AutoRestartTick();
-                if (Cheats.keyOverlay) CaptureKeys();
+                    if (Cheats.autoRestartOnMiss) AutoRestartTick();
+                    if (Cheats.keyOverlay) CaptureKeys();
+                }
 
                 ApplyState();
             }
@@ -170,6 +183,19 @@ namespace RDTrainerMac
 
         private void ApplyState()
         {
+            // Master switch: when OFF the trainer goes fully inert so the game / level editor
+            // regains control of its own switches (e.g. otherwise we'd keep forcing
+            // DebugSettings.Auto back and the editor's own autoplay could never stay on). We
+            // restore everything we continuously enforce ONCE on the ON→OFF edge, then write
+            // nothing until re-enabled.
+            if (!Cheats.masterEnabled)
+            {
+                if (_lastMasterEnabled) RestoreGameDefaults();
+                _lastMasterEnabled = false;
+                return;
+            }
+            _lastMasterEnabled = true;
+
             var ds = DebugSettings.instance;
             bool inGame = false;
             try { inGame = scnGame.instance != null; } catch { }
@@ -209,6 +235,34 @@ namespace RDTrainerMac
             if (ds.GiveAchievements != wantAch) ds.GiveAchievements = wantAch;
 
             try { if (RDString.samuraiMode != Cheats.samuraiMode) RDString.samuraiMode = Cheats.samuraiMode; } catch { }
+        }
+
+        // Hand every continuously-enforced switch back to its default. Called once when the master
+        // switch flips OFF, so the game / editor isn't left with a flag we forced on and we then
+        // stop fighting its own controls. (Booth mode is a manual one-shot toggle, not enforced
+        // per-frame, so it's intentionally left untouched.)
+        private void RestoreGameDefaults()
+        {
+            try
+            {
+                var ds = DebugSettings.instance;
+                if (ds != null)
+                {
+                    ds.Auto = false;
+                    ds.InstantDialogue = false;
+                    ds.SkipMenuTransitions = false;
+                    ds.UnlimitedFramerate = false;
+                    ds.Debug = false;
+                    ds.BeatSounds = true;        // default = beat sounds on
+                    ds.GiveAchievements = true;  // default = achievements on
+                }
+            }
+            catch { }
+            try { scnGame.levelSpeed = 1f; } catch { }
+            try { ApplyLiveSpeed(1f); } catch { }
+            try { if (RDString.samuraiMode) RDString.samuraiMode = false; } catch { }
+            _lastSpeedOverride = false;
+            Log.Info("主开关已关闭：已恢复游戏自身开关，修改器进入停用状态（再次打开总开关即恢复）。");
         }
 
         // Mid-level speed: RDTime.speed drives the conductor's timing math each frame; the song's
@@ -254,8 +308,9 @@ namespace RDTrainerMac
 
             // Top-left "game modified" hint — drawn as a Window (same mechanism as the menu, which
             // renders text correctly). Fixed position; shown only on non-level scenes while the menu
-            // is CLOSED (complementary to the menu). Hidden inside a level.
-            if (InNonLevelScene() && !_menuOpen)
+            // is CLOSED (complementary to the menu). Hidden inside a level. The user-toggleable
+            // showHintWindow (persisted) lets people who find it intrusive hide it entirely.
+            if (Cheats.showHintWindow && InNonLevelScene() && !_menuOpen)
                 GUILayout.Window(740182, _hintWin, DrawHintWindow, "节奏医生修改器");
 
             if (Cheats.keyOverlay)
@@ -312,6 +367,14 @@ namespace RDTrainerMac
             GUILayout.Label("macOS 分支：https://github.com/MrTangLuyao/RhythmDoctorTrainerMac", Lbl());
             GUILayout.Space(4);
 
+            // 修改器总开关 — 标签页下方常驻（新旧菜单都可见），可一键停用整个修改器。
+            bool master = GUILayout.Toggle(Cheats.masterEnabled,
+                Cheats.masterEnabled ? " ● 修改器总开关：开启中" : " ○ 修改器总开关：已关闭（全部功能停用，交还游戏/编辑器）");
+            if (master != Cheats.masterEnabled) { Cheats.masterEnabled = master; Log.Info("主开关 → " + (master ? "开启" : "关闭")); }
+            if (!Cheats.masterEnabled)
+                GUILayout.Label("总开关已关闭：下面所有功能暂不生效（含 F4/F5、Autoplay、按键显示等），游戏自带开关恢复正常。", Warn());
+            GUILayout.Space(4);
+
             _scroll = GUILayout.BeginScrollView(_scroll);
             if (_legacy)
                 switch (_legacyTab) { case 1: DrawLegacyDev(); break; case 2: DrawLegacyAdvanced(); break; case 3: DrawLevels(); break; default: DrawLegacyNormal(); break; }
@@ -336,6 +399,11 @@ namespace RDTrainerMac
             if (GUILayout.Button("秒通本关")) Run("WinLevel", () => { var g = scnGame.instance; if (g != null) g.WinLevel(); });
             if (GUILayout.Button("快速重开")) Run("Restart", () => { var g = scnGame.instance; if (g != null) g.Restart(false); });
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(6);
+            bool showHint = GUILayout.Toggle(Cheats.showHintWindow, " 左上角提示窗口（菜单关闭时显示快捷键）");
+            if (showHint != Cheats.showHintWindow) { Cheats.showHintWindow = showHint; SaveHintPref(); }
+            Indent(() => GUILayout.Label($"关闭后左上角的快捷键提示窗不再出现（按 [{MenuKey}] 仍可随时呼出本菜单）。此开关会被记住，重启后保持。", Lbl()));
 
             GUILayout.Space(6);
             Cheats.speedOverride = GUILayout.Toggle(Cheats.speedOverride, $" 变速 {Cheats.speed:0.00}x（重开本关生效）");
@@ -566,6 +634,12 @@ namespace RDTrainerMac
             GUILayout.Space(8);
             Section("彩蛋");
             Cheats.samuraiMode = GUILayout.Toggle(Cheats.samuraiMode, " 武士文本模式（SAMURAI.）");
+
+            GUILayout.Space(8);
+            Section("界面");
+            bool showHintL = GUILayout.Toggle(Cheats.showHintWindow, " 左上角提示窗口（菜单关闭时显示快捷键）");
+            if (showHintL != Cheats.showHintWindow) { Cheats.showHintWindow = showHintL; SaveHintPref(); }
+            Indent(() => GUILayout.Label("关闭后左上角的快捷键提示窗不再出现；此开关会被记住，重启后保持。", Lbl()));
         }
 
         // ---------------- 旧版 · 开发者 ----------------
@@ -761,6 +835,16 @@ namespace RDTrainerMac
         {
             try { act(); Log.Info("Trainer action OK: " + what); }
             catch (Exception e) { Log.Error("Trainer action FAILED (" + what + "): " + e); }
+        }
+
+        // Hint-window visibility is the only persisted trainer setting (PlayerPrefs).
+        private static void LoadPrefs()
+        {
+            try { Cheats.showHintWindow = PlayerPrefs.GetInt(HintPrefKey, 1) != 0; } catch { }
+        }
+        private static void SaveHintPref()
+        {
+            try { PlayerPrefs.SetInt(HintPrefKey, Cheats.showHintWindow ? 1 : 0); PlayerPrefs.Save(); } catch { }
         }
 
         private static void Indent(Action body)
